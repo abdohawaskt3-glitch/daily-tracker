@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Daily Tracker</title>
+  <meta name="theme-color" content="#020617" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Daily Tracker" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { background-color: #020617; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }
+    * { -webkit-tap-highlight-color: transparent; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    // Simple SVG Icon wrapper using Lucide icons
+    const Icon = ({ name, className = "w-4 h-4" }) => {
+      const ref = React.useRef(null);
+      useEffect(() => {
+        if (ref.current && window.lucide) {
+          ref.current.innerHTML = '';
+          const icon = window.lucide.createElement(window.lucide.icons[name]);
+          if (icon) {
+            icon.setAttribute('class', className);
+            ref.current.appendChild(icon);
+          }
+        }
+      }, [name, className]);
+      return <span ref={ref} className="inline-flex items-center justify-center shrink-0" />;
+    };
+
+    const TODAY_KEY = new Date().toISOString().split('T')[0];
+    const DEFAULT_SUBJECTS = [];
+    const DEFAULT_TASKS = [];
+    const STATUS_COLUMNS = ['Not Started', 'In Progress', 'Review', 'Completed'];
+
+    const COLOR_MAP = {
+      emerald: { bg: 'bg-emerald-500/15', border: 'border-emerald-500/40', text: 'text-emerald-400', dot: 'bg-emerald-400', badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' },
+      blue: { bg: 'bg-blue-500/15', border: 'border-blue-500/40', text: 'text-blue-400', dot: 'bg-blue-400', badge: 'bg-blue-500/20 text-blue-300 border-blue-500/30' },
+      purple: { bg: 'bg-purple-500/15', border: 'border-purple-500/40', text: 'text-purple-400', dot: 'bg-purple-400', badge: 'bg-purple-500/20 text-purple-300 border-purple-500/30' },
+      amber: { bg: 'bg-amber-500/15', border: 'border-amber-500/40', text: 'text-amber-400', dot: 'bg-amber-400', badge: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
+      rose: { bg: 'bg-rose-500/15', border: 'border-rose-500/40', text: 'text-rose-400', dot: 'bg-rose-400', badge: 'bg-rose-500/20 text-rose-300 border-rose-500/30' },
+      cyan: { bg: 'bg-cyan-500/15', border: 'border-cyan-500/40', text: 'text-cyan-400', dot: 'bg-cyan-400', badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' },
+    };
+    const COLOR_KEYS = Object.keys(COLOR_MAP);
+
+    const addDays = (dateKey, days) => {
+      const d = new Date(`${dateKey}T12:00:00`);
+      d.setDate(d.getDate() + days);
+      return d.toISOString().split('T')[0];
+    };
+
+    const formatDateReadable = (dateKey) => {
+      if (!dateKey) return '';
+      const d = new Date(`${dateKey}T12:00:00`);
+      return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    };
+
+    const getMonthDaysGrid = (dateKey) => {
+      const d = new Date(`${dateKey}T12:00:00`);
+      const year = d.getFullYear();
+      const month = d.getMonth();
+      const firstDay = new Date(year, month, 1);
+      const lastDay = new Date(year, month + 1, 0);
+      const days = [];
+      for (let i = 0; i < firstDay.getDay(); i++) days.push(null);
+      for (let day = 1; day <= lastDay.getDate(); day++) {
+        days.push(`${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+      }
+      return days;
+    };
+
+    const getWeekDays = (dateKey) => {
+      const d = new Date(`${dateKey}T12:00:00`);
+      const sunday = new Date(d.setDate(d.getDate() - d.getDay()));
+      const week = [];
+      for (let i = 0; i < 7; i++) {
+        const cur = new Date(sunday);
+        cur.setDate(sunday.getDate() + i);
+        week.push(cur.toISOString().split('T')[0]);
+      }
+      return week;
+    };
+
+    const getAccountsList = () => {
+      try {
+        const saved = localStorage.getItem('dt_accounts_v2');
+        return saved ? JSON.parse(saved) : [];
+      } catch { return []; }
+    };
+
+    const getAccountStorageKey = (email, key) => `dt_u_${encodeURIComponent(email.toLowerCase())}_${key}`;
+
+    const loadAccountData = (email, key, fallback) => {
+      if (!email) return fallback;
+      try {
+        const saved = localStorage.getItem(getAccountStorageKey(email, key));
+        return saved ? JSON.parse(saved) : fallback;
+      } catch { return fallback; }
+    };
+
+    function App() {
+      const [accounts, setAccounts] = useState(() => getAccountsList());
+      const [currentEmail, setCurrentEmail] = useState(() => {
+        try { return localStorage.getItem('dt_current_email') || ''; } catch { return ''; }
+      });
+
+      const [loginEmailInput, setLoginEmailInput] = useState('');
+      const [loginError, setLoginError] = useState('');
+      const [activeTab, setActiveTab] = useState('dashboard');
+      const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+      const [subjects, setSubjects] = useState(() => loadAccountData(currentEmail, 'subjects', DEFAULT_SUBJECTS));
+      const [sessions, setSessions] = useState(() => loadAccountData(currentEmail, 'sessions', []));
+      const [tasks, setTasks] = useState(() => loadAccountData(currentEmail, 'tasks', DEFAULT_TASKS));
+      const [resources, setResources] = useState(() => loadAccountData(currentEmail, 'resources', []));
+
+      const [syncStatus, setSyncStatus] = useState('Saved locally');
+      const [scheduleView, setScheduleView] = useState('month');
+      const [selectedDateKey, setSelectedDateKey] = useState(TODAY_KEY);
+      const [selectedSessionId, setSelectedSessionId] = useState(null);
+      const [progressRange, setProgressRange] = useState('month');
+
+      const [showAddSessionModal, setShowAddSessionModal] = useState(false);
+      const [showManageTopicsModal, setShowManageTopicsModal] = useState(false);
+      const [showAddTaskModal, setShowAddTaskModal] = useState(false);
+      const [showAddResourceModal, setShowAddResourceModal] = useState(false);
+      const [showAccountModal, setShowAccountModal] = useState(false);
+      const [toast, setToast] = useState('');
+
+      const [newSession, setNewSession] = useState({ title: '', subject: '', date: TODAY_KEY, taskId: '', notes: '' });
+      const [newTopic, setNewTopic] = useState({ name: '', color: 'emerald' });
+      const [newTask, setNewTask] = useState({ title: '', subject: '', priority: 'Medium', dueDate: TODAY_KEY });
+      const [newSubtaskInputs, setNewSubtaskInputs] = useState({});
+      const [newResource, setNewResource] = useState({ title: '', subject: '', type: 'Courses', url: '' });
+
+      const showToast = (message) => {
+        setToast(message);
+        setTimeout(() => setToast((cur) => (cur === message ? '' : cur)), 2600);
+      };
+
+      const openAccountWorkspace = (email) => {
+        setCurrentEmail(email);
+        setSubjects(loadAccountData(email, 'subjects', DEFAULT_SUBJECTS));
+        setSessions(loadAccountData(email, 'sessions', []));
+        setTasks(loadAccountData(email, 'tasks', DEFAULT_TASKS));
+        setResources(loadAccountData(email, 'resources', []));
+        try { localStorage.setItem('dt_current_email', email); } catch {}
+        setLoginEmailInput('');
+        setLoginError('');
+        setShowAccountModal(false);
+        setActiveTab('dashboard');
+        showToast(`Signed in as ${email}`);
+      };
+
+      const handleAuthSubmit = (e) => {
+        e.preventDefault();
+        const email = loginEmailInput.trim().toLowerCase();
+        if (!email || !email.includes('@')) {
+          setLoginError('Please enter a valid email address.');
+          return;
+        }
+        const exists = accounts.some((a) => (typeof a === 'string' ? a : a.email) === email);
+        if (!exists) {
+          const updated = [{ email }, ...accounts];
+          setAccounts(updated);
+          try { localStorage.setItem('dt_accounts_v2', JSON.stringify(updated)); } catch {}
+        }
+        openAccountWorkspace(email);
+      };
+
+      const handleSignOut = () => {
+        setCurrentEmail('');
+        setLoginEmailInput('');
+        setLoginError('');
+        setShowAccountModal(false);
+        try { localStorage.removeItem('dt_current_email'); } catch {}
+      };
+
+      const handleRemoveAccount = (emailToRemove) => {
+        const updated = accounts.filter((a) => (typeof a === 'string' ? a : a.email) !== emailToRemove);
+        setAccounts(updated);
+        try { localStorage.setItem('dt_accounts_v2', JSON.stringify(updated)); } catch {}
+        if (currentEmail === emailToRemove) handleSignOut();
+      };
+
+      useEffect(() => {
+        if (!currentEmail) return;
+        setSyncStatus('Saving...');
+        try {
+          localStorage.setItem(getAccountStorageKey(currentEmail, 'subjects'), JSON.stringify(subjects));
+          localStorage.setItem(getAccountStorageKey(currentEmail, 'sessions'), JSON.stringify(sessions));
+          localStorage.setItem(getAccountStorageKey(currentEmail, 'tasks'), JSON.stringify(tasks));
+          localStorage.setItem(getAccountStorageKey(currentEmail, 'resources'), JSON.stringify(resources));
+        } catch {}
+        const timer = setTimeout(() => setSyncStatus('Saved on device'), 300);
+        return () => clearTimeout(timer);
+      }, [currentEmail, subjects, sessions, tasks, resources]);
+
+      const getSubjectColor = (subjectName) => {
+        const found = subjects.find((s) => s.name === subjectName);
+        return COLOR_MAP[found?.color || 'emerald'] || COLOR_MAP.emerald;
+      };
+      const getLinkedTask = (taskId) => tasks.find((t) => t.id === taskId);
+      const overdueSessions = useMemo(() => sessions.filter((s) => s.date < TODAY_KEY && !s.completed), [sessions]);
+      const selectedSession = useMemo(() => sessions.find((s) => s.id === selectedSessionId) || null, [sessions, selectedSessionId]);
+
+      const openAddSessionForDate = (dateKey) => {
+        setNewSession({ title: '', subject: subjects[0]?.name || 'General', date: dateKey || selectedDateKey, taskId: '', notes: '' });
+        setShowAddSessionModal(true);
+      };
+
+      const handleAddSession = (e) => {
+        e.preventDefault();
+        if (!newSession.title.trim()) return;
+        const item = {
+          id: `sess-${Date.now()}`,
+          title: newSession.title.trim(),
+          subject: newSession.subject || subjects[0]?.name || 'General',
+          date: newSession.date || TODAY_KEY,
+          taskId: newSession.taskId || '',
+          notes: newSession.notes.trim(),
+          completed: false,
+        };
+        setSessions((prev) => [...prev, item]);
+        setShowAddSessionModal(false);
+        setSelectedSessionId(item.id);
+        showToast('Session added');
+      };
+
+      const handleToggleSessionStatus = (id) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, completed: !s.completed } : s)));
+      const handleDeleteSession = (id) => {
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+        if (selectedSessionId === id) setSelectedSessionId(null);
+        showToast('Session deleted');
+      };
+      const handleRescheduleSession = (id, newDate) => {
+        setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, date: newDate } : s)));
+        showToast(`Moved to ${newDate}`);
+      };
+      const handleShiftDayAhead = (dateKey) => {
+        const nextKey = addDays(dateKey, 1);
+        const count = sessions.filter((s) => s.date === dateKey && !s.completed).length;
+        if (count === 0) return showToast('No unfinished sessions to shift');
+        setSessions((prev) => prev.map((s) => (s.date === dateKey && !s.completed ? { ...s, date: nextKey } : s)));
+        setSelectedDateKey(nextKey);
+        showToast(`Shifted ${count} session(s) to ${nextKey}`);
+      };
+      const handleShiftAllOverdueToToday = () => {
+        const count = overdueSessions.length;
+        setSessions((prev) => prev.map((s) => (s.date < TODAY_KEY && !s.completed ? { ...s, date: TODAY_KEY } : s)));
+        showToast(`Shifted ${count} overdue session(s) to Today`);
+      };
+      const handleMarkAllOverdueDone = () => {
+        const count = overdueSessions.length;
+        setSessions((prev) => prev.map((s) => (s.date < TODAY_KEY && !s.completed ? { ...s, completed: true } : s)));
+        showToast(`Marked ${count} session(s) done`);
+      };
+
+      const handleAddTopic = (e) => {
+        e.preventDefault();
+        const name = newTopic.name.trim();
+        if (!name) return;
+        if (subjects.some((s) => s.name.toLowerCase() === name.toLowerCase())) return showToast('Topic already exists');
+        setSubjects((prev) => [...prev, { id: `sub-${Date.now()}`, name, color: newTopic.color }]);
+        setNewTopic({ name: '', color: 'emerald' });
+        showToast('Topic added');
+      };
+      const handleDeleteTopic = (id) => {
+        setSubjects((prev) => prev.filter((s) => s.id !== id));
+        showToast('Topic removed');
+      };
+
+      const handleAddTask = (e) => {
+        e.preventDefault();
+        if (!newTask.title.trim()) return;
+        setTasks((prev) => [...prev, {
+          id: `task-${Date.now()}`,
+          title: newTask.title.trim(),
+          subject: newTask.subject || subjects[0]?.name || 'General',
+          priority: newTask.priority,
+          status: 'Not Started',
+          dueDate: newTask.dueDate || TODAY_KEY,
+          subtasks: [],
+        }]);
+        setNewTask({ title: '', subject: subjects[0]?.name || 'General', priority: 'Medium', dueDate: TODAY_KEY });
+        setShowAddTaskModal(false);
+        showToast('Goal added');
+      };
+      const handleMoveTaskStatus = (taskId, status) => setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
+      const handleDeleteTask = (taskId) => { setTasks((prev) => prev.filter((t) => t.id !== taskId)); showToast('Goal deleted'); };
+      const handleAddSubtask = (taskId) => {
+        const title = (newSubtaskInputs[taskId] || '').trim();
+        if (!title) return;
+        setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, subtasks: [...t.subtasks, { id: `st-${Date.now()}`, title, completed: false }] } : t)));
+        setNewSubtaskInputs((prev) => ({ ...prev, [taskId]: '' }));
+      };
+      const handleToggleSubtask = (taskId, subtaskId) => {
+        setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, subtasks: t.subtasks.map((st) => (st.id === subtaskId ? { ...st, completed: !st.completed } : st)) } : t)));
+      };
+
+      const handleAddResource = (e) => {
+        e.preventDefault();
+        if (!newResource.title.trim()) return;
+        setResources((prev) => [...prev, { id: `res-${Date.now()}`, title: newResource.title.trim(), subject: newResource.subject || subjects[0]?.name || 'General', type: newResource.type, url: newResource.url.trim() }]);
+        setNewResource({ title: '', subject: subjects[0]?.name || 'General', type: 'Courses', url: '' });
+        setShowAddResourceModal(false);
+        showToast('Resource saved');
+      };
+      const handleDeleteResource = (id) => { setResources((prev) => prev.filter((r) => r.id !== id)); showToast('Resource removed'); };
+
+      const completedSessionsCount = useMemo(() => sessions.filter((s) => s.completed).length, [sessions]);
+      const daysCompletedCount = useMemo(() => {
+        const byDate = {};
+        sessions.forEach((s) => {
+          if (!byDate[s.date]) byDate[s.date] = { total: 0, done: 0 };
+          byDate[s.date].total += 1;
+          if (s.completed) byDate[s.date].done += 1;
+        });
+        return Object.values(byDate).filter((d) => d.total > 0 && d.done === d.total).length;
+      }, [sessions]);
+      const completedTasksCount = useMemo(() => tasks.filter((t) => t.status === 'Completed').length, [tasks]);
+
+      if (!currentEmail) {
+        return (
+          <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 p-7 sm:p-8 space-y-6 shadow-2xl">
+              <div className="text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+                  <Icon name="UserCircle2" className="w-6 h-6 text-emerald-400" />
+                </div>
+                <h1 className="text-2xl font-bold text-white tracking-tight">Daily Tracker</h1>
+                <p className="text-sm text-slate-400">Enter your email to open your workspace or switch accounts.</p>
+              </div>
+              <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-300">Email / Gmail</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"><Icon name="Mail" className="w-4 h-4" /></span>
+                    <input
+                      type="email" required placeholder="yourname@gmail.com"
+                      value={loginEmailInput}
+                      onChange={(e) => { setLoginEmailInput(e.target.value); if (loginError) setLoginError(''); }}
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+                {loginError && <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">{loginError}</p>}
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white transition">
+                  Continue with Email
+                </button>
+              </form>
+              {accounts.length > 0 && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                  <p className="text-xs font-medium text-slate-400">Saved Accounts</p>
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {accounts.map((acc) => {
+                      const accEmail = typeof acc === 'string' ? acc : acc.email;
+                      return (
+                        <div key={accEmail} className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-800/70 border border-slate-700/70 hover:border-emerald-500/40 transition">
+                          <button type="button" onClick={() => openAccountWorkspace(accEmail)} className="flex items-center gap-2.5 text-left flex-1 min-w-0">
+                            <div className="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center text-xs font-bold uppercase shrink-0">{accEmail[0]}</div>
+                            <span className="text-sm text-white truncate">{accEmail}</span>
+                          </button>
+                          <button type="button" onClick={() => handleRemoveAccount(accEmail)} className="p-1 text-slate-500 hover:text-rose-400"><Icon name="Trash2" className="w-3.5 h-3.5" /></button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <p className="text-[11px] text-center text-slate-500 leading-relaxed">Each email keeps its own separate topics, schedule, tasks, and resources.</p>
+            </div>
+          </div>
+        );
+      }
+
+      const navItems = [
+        { id: 'dashboard', label: 'Dashboard', icon: 'LayoutDashboard' },
+        { id: 'schedule', label: 'My Schedule', icon: 'Calendar' },
+        { id: 'tasks', label: 'Tasks', icon: 'CheckSquare' },
+        { id: 'progress', label: 'Progress', icon: 'BarChart3' },
+        { id: 'resources', label: 'Resources', icon: 'BookOpen' },
+      ];
+
+      const renderDashboard = () => {
+        const todaySessions = sessions.filter((s) => s.date === TODAY_KEY);
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-bold text-white">Dashboard</h1>
+                <p className="text-sm text-slate-400">Your daily progress at a glance — {formatDateReadable(TODAY_KEY)}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setShowManageTopicsModal(true)} className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm text-slate-200 flex items-center gap-2">
+                  <Icon name="FolderPlus" className="w-4 h-4 text-emerald-400" /> Manage Topics
+                </button>
+                <button onClick={() => openAddSessionForDate(TODAY_KEY)} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-medium text-white flex items-center gap-2">
+                  <Icon name="Plus" className="w-4 h-4" /> Add Session
+                </button>
+              </div>
+            </div>
+
+            {overdueSessions.length > 0 && (
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <Icon name="AlertCircle" className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-amber-300">You have {overdueSessions.length} unfinished past session(s)</p>
+                    <p className="text-xs text-slate-300 mt-0.5">Mark them done or shift them to Today.</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={handleMarkAllOverdueDone} className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-medium text-emerald-300">Mark All Done</button>
+                  <button onClick={handleShiftAllOverdueToToday} className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-medium text-amber-200">Shift All to Today</button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">Completed Sessions</p>
+                <p className="text-3xl font-bold text-white mt-2">{completedSessionsCount}<span className="text-base font-normal text-slate-500 ml-1">/ {sessions.length}</span></p>
+              </div>
+              <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">Goals Completed</p>
+                <p className="text-3xl font-bold text-white mt-2">{completedTasksCount}<span className="text-base font-normal text-slate-500 ml-1">/ {tasks.length}</span></p>
+              </div>
+              <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                <p className="text-xs font-medium text-slate-400 uppercase tracking-wider">Days Completed</p>
+                <p className="text-3xl font-bold text-emerald-400 mt-2">{daysCompletedCount}</p>
+              </div>
+            </div>
+
+            <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-white">Today's Sessions</h2>
+                <button onClick={() => { setSelectedDateKey(TODAY_KEY); setScheduleView('day'); setActiveTab('schedule'); }} className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1">
+                  Open Schedule <Icon name="ArrowRight" className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {todaySessions.length === 0 ? (
+                <div className="text-center py-10 text-slate-400 space-y-2">
+                  <p className="text-sm">No sessions scheduled for today yet.</p>
+                  <button onClick={() => openAddSessionForDate(TODAY_KEY)} className="text-xs text-emerald-400 hover:underline">+ Add your first session</button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {todaySessions.map((session) => {
+                    const c = getSubjectColor(session.subject);
+                    const linked = getLinkedTask(session.taskId);
+                    return (
+                      <div key={session.id} className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition ${session.completed ? 'bg-slate-800/40 border-slate-800 opacity-75' : 'bg-slate-800/70 border-slate-700/80'}`}>
+                        <button onClick={() => handleToggleSessionStatus(session.id)} className="flex items-center gap-3 text-left flex-1 min-w-0">
+                          {session.completed ? <Icon name="CheckCircle2" className="w-5 h-5 text-emerald-400 shrink-0" /> : <Icon name="Circle" className="w-5 h-5 text-slate-500 shrink-0" />}
+                          <div className="min-w-0">
+                            <p className={`text-sm font-medium truncate ${session.completed ? 'line-through text-slate-400' : 'text-white'}`}>{session.title}</p>
+                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                              <span className={`text-[11px] px-2 py-0.5 rounded-full border ${c.badge}`}>{session.subject}</span>
+                              {linked && <span className="text-[11px] text-slate-400 flex items-center gap-1"><Icon name="Link2" className="w-3 h-3" /> {linked.title}</span>}
+                            </div>
+                          </div>
+                        </button>
+                        <button onClick={() => handleDeleteSession(session.id)} className="p-1.5 text-slate-500 hover:text-rose-400"><Icon name="Trash2" className="w-4 h-4" /></button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      };
+
+      const renderSchedule = () => {
+        const daySessions = sessions.filter((s) => s.date === selectedDateKey);
+        const monthDays = getMonthDaysGrid(selectedDateKey);
+        const weekDays = getWeekDays(selectedDateKey);
+        const selectedDateObj = new Date(`${selectedDateKey}T12:00:00`);
+        const currentYear = selectedDateObj.getFullYear();
+
+        const stepDate = (dir) => {
+          if (scheduleView === 'day') setSelectedDateKey(addDays(selectedDateKey, dir));
+          else if (scheduleView === 'week') setSelectedDateKey(addDays(selectedDateKey, dir * 7));
+          else if (scheduleView === 'month') {
+            const d = new Date(`${selectedDateKey}T12:00:00`);
+            d.setMonth(d.getMonth() + dir);
+            setSelectedDateKey(d.toISOString().split('T')[0]);
+          } else {
+            const d = new Date(`${selectedDateKey}T12:00:00`);
+            d.setFullYear(d.getFullYear() + dir);
+            setSelectedDateKey(d.toISOString().split('T')[0]);
+          }
+        };
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
+                <h1 className="text-2xl font-bold text-white">My Schedule</h1>
+                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-1">
+                  {['day', 'week', 'month', 'year'].map((v) => (
+                    <button key={v} onClick={() => setScheduleView(v)} className={`px-3 py-1 rounded-lg text-xs font-medium capitalize transition ${scheduleView === v ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}>{v}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl px-2 py-1">
+                  <button onClick={() => stepDate(-1)} className="p-1 text-slate-400 hover:text-white"><Icon name="ChevronLeft" className="w-4 h-4" /></button>
+                  <span className="text-xs font-medium text-slate-200 px-2">
+                    {scheduleView === 'year' ? currentYear : scheduleView === 'month' ? selectedDateObj.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : formatDateReadable(selectedDateKey)}
+                  </span>
+                  <button onClick={() => stepDate(1)} className="p-1 text-slate-400 hover:text-white"><Icon name="ChevronRight" className="w-4 h-4" /></button>
+                </div>
+                <button onClick={() => setSelectedDateKey(TODAY_KEY)} className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700">Today</button>
+                {scheduleView === 'day' && (
+                  <button onClick={() => handleShiftDayAhead(selectedDateKey)} className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-medium text-amber-300 flex items-center gap-1.5">
+                    <Icon name="ArrowRight" className="w-3.5 h-3.5" /> Shift to Next Day
+                  </button>
+                )}
+                <button onClick={() => openAddSessionForDate(selectedDateKey)} className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white flex items-center gap-1.5">
+                  <Icon name="Plus" className="w-4 h-4" /> Add Session
+                </button>
+              </div>
+            </div>
+
+            {scheduleView === 'day' && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-2 p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                  <h2 className="text-sm font-semibold text-slate-300">{formatDateReadable(selectedDateKey)} ({daySessions.length})</h2>
+                  {daySessions.length === 0 ? <p className="text-sm text-slate-500 py-8 text-center">No sessions scheduled for this day.</p> : (
+                    <div className="space-y-2.5">
+                      {daySessions.map((session) => {
+                        const c = getSubjectColor(session.subject);
+                        return (
+                          <div key={session.id} onClick={() => setSelectedSessionId(session.id)} className={`p-3.5 rounded-xl border cursor-pointer flex items-center justify-between gap-3 transition ${selectedSessionId === session.id ? 'border-emerald-500 bg-slate-800' : 'border-slate-700/70 bg-slate-800/50 hover:bg-slate-800'}`}>
+                            <div className="flex items-center gap-3 min-w-0">
+                              <button onClick={(e) => { e.stopPropagation(); handleToggleSessionStatus(session.id); }}>
+                                {session.completed ? <Icon name="CheckCircle2" className="w-5 h-5 text-emerald-400" /> : <Icon name="Circle" className="w-5 h-5 text-slate-500" />}
+                              </button>
+                              <div className="min-w-0">
+                                <p className={`text-sm font-medium truncate ${session.completed ? 'line-through text-slate-400' : 'text-white'}`}>{session.title}</p>
+                                <span className={`inline-block mt-1 text-[11px] px-2 py-0.5 rounded-full border ${c.badge}`}>{session.subject}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                  <h3 className="text-sm font-semibold text-white">Session Details</h3>
+                  {!selectedSession ? <p className="text-xs text-slate-500">Select a session to inspect, reschedule, or delete it.</p> : (
+                    <div className="space-y-4">
+                      <div>
+                        <p className="text-base font-semibold text-white">{selectedSession.title}</p>
+                        <p className="text-xs text-slate-400 mt-1">Topic: {selectedSession.subject}</p>
+                      </div>
+                      <input type="date" value={selectedSession.date} onChange={(e) => handleRescheduleSession(selectedSession.id, e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white" />
+                      <button onClick={() => handleRescheduleSession(selectedSession.id, addDays(selectedSession.date, 1))} className="w-full px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-medium text-amber-300">Shift +1 Day Forward</button>
+                      {selectedSession.notes && <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700/70 text-xs text-slate-300 whitespace-pre-wrap">{selectedSession.notes}</div>}
+                      <div className="flex items-center gap-2 pt-2">
+                        <button onClick={() => handleToggleSessionStatus(selectedSession.id)} className="flex-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white">{selectedSession.completed ? 'Mark Undone' : 'Mark Done'}</button>
+                        <button onClick={() => handleDeleteSession(selectedSession.id)} className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-300">Delete</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {scheduleView === 'week' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+                {weekDays.map((dk) => {
+                  const items = sessions.filter((s) => s.date === dk);
+                  return (
+                    <div key={dk} className={`p-3 rounded-2xl border min-h-[160px] flex flex-col gap-2 ${dk === TODAY_KEY ? 'bg-emerald-500/5 border-emerald-500/50' : 'bg-slate-900 border-slate-800'}`}>
+                      <button onClick={() => { setSelectedDateKey(dk); setScheduleView('day'); }} className="flex items-center justify-between text-left">
+                        <span className="text-xs font-semibold text-slate-200">{new Date(`${dk}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' })}</span>
+                        <span className="text-[10px] text-slate-400">{items.filter((i) => i.completed).length}/{items.length}</span>
+                      </button>
+                      <div className="space-y-1.5 flex-1">
+                        {items.map((item) => {
+                          const c = getSubjectColor(item.subject);
+                          return (
+                            <button key={item.id} onClick={() => handleToggleSessionStatus(item.id)} className={`w-full text-left px-2 py-1.5 rounded-lg border text-[11px] flex items-center gap-1.5 ${c.bg} ${c.border}`}>
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${item.completed ? 'bg-emerald-400' : c.dot}`} />
+                              <span className={`truncate ${item.completed ? 'line-through text-slate-400' : 'text-white'}`}>{item.title}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {scheduleView === 'month' && (
+              <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-x-auto">
+                <div className="min-w-[600px]">
+                  <div className="grid grid-cols-7 border-b border-slate-800">
+                    {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                      <div key={d} className="py-2.5 text-center text-xs font-semibold text-slate-400">{d}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7">
+                    {monthDays.map((dk, idx) => {
+                      if (!dk) return <div key={`e-${idx}`} className="min-h-[100px] border-r border-b border-slate-800/60 bg-slate-950/40" />;
+                      const items = sessions.filter((s) => s.date === dk);
+                      return (
+                        <div key={dk} onClick={() => { setSelectedDateKey(dk); setScheduleView('day'); }} className={`min-h-[105px] p-1.5 border-r border-b border-slate-800/60 cursor-pointer hover:bg-slate-800/40 flex flex-col gap-1 ${dk === TODAY_KEY ? 'bg-emerald-500/5' : ''}`}>
+                          <div className="flex items-center justify-between px-1">
+                            <span className={`text-xs font-semibold ${dk === TODAY_KEY ? 'text-emerald-400' : 'text-slate-300'}`}>{Number(dk.split('-')[2])}</span>
+                            {items.length > 0 && <span className="text-[10px] text-slate-500">{items.filter((i) => i.completed).length}/{items.length}</span>}
+                          </div>
+                          <div className="space-y-1 overflow-y-auto max-h-[75px]">
+                            {items.map((item) => {
+                              const c = getSubjectColor(item.subject);
+                              return (
+                                <button key={item.id} onClick={(e) => { e.stopPropagation(); handleToggleSessionStatus(item.id); }} className={`w-full text-left px-1.5 py-1 rounded-md border text-[10px] flex items-center gap-1 ${c.bg} ${c.border}`}>
+                                  {item.completed ? <Icon name="CheckCircle2" className="w-3 h-3 text-emerald-400 shrink-0" /> : <Icon name="Circle" className="w-3 h-3 text-slate-400 shrink-0" />}
+                                  <span className={`truncate ${item.completed ? 'line-through text-slate-400' : 'text-white'}`}>{item.title}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {scheduleView === 'year' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {Array.from({ length: 12 }).map((_, m) => {
+                  const prefix = `${currentYear}-${String(m + 1).padStart(2, '0')}`;
+                  const mItems = sessions.filter((s) => s.date.startsWith(prefix));
+                  const done = mItems.filter((s) => s.completed).length;
+                  const pct = mItems.length > 0 ? Math.round((done / mItems.length) * 100) : 0;
+                  return (
+                    <button key={prefix} onClick={() => { setSelectedDateKey(`${prefix}-01`); setScheduleView('month'); }} className="p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 text-left space-y-2 transition">
+                      <p className="text-sm font-semibold text-white">{new Date(currentYear, m, 1).toLocaleDateString('en-US', { month: 'long' })}</p>
+                      <p className="text-xs text-slate-400">{done} / {mItems.length} sessions</p>
+                      <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"><div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} /></div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      const renderTasks = () => (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-bold text-white">Tasks & Goals</h1>
+              <p className="text-sm text-slate-400">Organize larger goals and link daily sessions to them.</p>
+            </div>
+            <button onClick={() => setShowAddTaskModal(true)} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-medium text-white flex items-center gap-2 self-start">
+              <Icon name="Plus" className="w-4 h-4" /> Add Goal
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            {STATUS_COLUMNS.map((col) => {
+              const colTasks = tasks.filter((t) => t.status === col);
+              return (
+                <div key={col} className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">{col}</h2>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">{colTasks.length}</span>
+                  </div>
+                  <div className="space-y-3">
+                    {colTasks.map((task) => {
+                      const c = getSubjectColor(task.subject);
+                      return (
+                        <div key={task.id} className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/70 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-sm font-medium text-white">{task.title}</p>
+                            <button onClick={() => handleDeleteTask(task.id)} className="text-slate-500 hover:text-rose-400"><Icon name="Trash2" className="w-3.5 h-3.5" /></button>
+                          </div>
+                          <span className={`inline-block text-[10px] px-2 py-0.5 rounded-full border ${c.badge}`}>{task.subject}</span>
+                          <select value={task.status} onChange={(e) => handleMoveTaskStatus(task.id, e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
+                            {STATUS_COLUMNS.map((st) => <option key={st} value={st}>{st}</option>)}
+                          </select>
+                          <div className="space-y-1.5 pt-1">
+                            {task.subtasks.map((st) => (
+                              <button key={st.id} onClick={() => handleToggleSubtask(task.id, st.id)} className="w-full flex items-center gap-2 text-left text-xs">
+                                {st.completed ? <Icon name="CheckCircle2" className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <Icon name="Circle" className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
+                                <span className={st.completed ? 'line-through text-slate-400' : 'text-slate-200'}>{st.title}</span>
+                              </button>
+                            ))}
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <input type="text" placeholder="Add step..." value={newSubtaskInputs[task.id] || ''} onChange={(e) => setNewSubtaskInputs((prev) => ({ ...prev, [task.id]: e.target.value }))} onKeyDown={(e) => { if (e.key === 'Enter') handleAddSubtask(task.id); }} className="flex-1 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white" />
+                              <button onClick={() => handleAddSubtask(task.id)} className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white">+</button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {colTasks.length === 0 && <p className="text-xs text-slate-500 text-center py-4">Empty</p>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+
+      const renderProgress = () => {
+        const filteredSessions = sessions.filter((s) => {
+          if (progressRange === 'week') return getWeekDays(TODAY_KEY).includes(s.date);
+          if (progressRange === 'month') return s.date.slice(0, 7) === TODAY_KEY.slice(0, 7);
+          return s.date.slice(0, 4) === TODAY_KEY.slice(0, 4);
+        });
+        const totalFiltered = filteredSessions.length;
+        const doneFiltered = filteredSessions.filter((s) => s.completed).length;
+        const allTopicNames = Array.from(new Set([...subjects.map((s) => s.name), ...filteredSessions.map((s) => s.subject)]));
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-bold text-white">Progress & Analytics</h1>
+                <p className="text-sm text-slate-400">Task-based completion summary across all topics.</p>
+              </div>
+              <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-1 self-start">
+                {['week', 'month', 'year'].map((r) => (
+                  <button key={r} onClick={() => setProgressRange(r)} className={`px-3 py-1 rounded-lg text-xs font-medium capitalize ${progressRange === r ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}>This {r}</button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800"><p className="text-xs text-slate-400">Total</p><p className="text-2xl font-bold text-white mt-1">{totalFiltered}</p></div>
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800"><p className="text-xs text-slate-400">Completed</p><p className="text-2xl font-bold text-emerald-400 mt-1">{doneFiltered}</p></div>
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800"><p className="text-xs text-slate-400">Unfinished</p><p className="text-2xl font-bold text-amber-400 mt-1">{totalFiltered - doneFiltered}</p></div>
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800"><p className="text-xs text-slate-400">Days Done</p><p className="text-2xl font-bold text-white mt-1">{daysCompletedCount}</p></div>
+            </div>
+            <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+              <h2 className="text-base font-semibold text-white">Breakdown by Topic</h2>
+              {allTopicNames.length === 0 ? <p className="text-sm text-slate-400">No topics yet.</p> : (
+                <div className="space-y-3">
+                  {allTopicNames.map((topicName) => {
+                    const tSessions = filteredSessions.filter((s) => s.subject === topicName);
+                    const tDone = tSessions.filter((s) => s.completed).length;
+                    const pct = tSessions.length > 0 ? Math.round((tDone / tSessions.length) * 100) : 0;
+                    const c = getSubjectColor(topicName);
+                    return (
+                      <div key={topicName} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-white flex items-center gap-2"><span className={`w-2.5 h-2.5 rounded-full ${c.dot}`} />{topicName}</span>
+                          <span className="text-slate-400">{tDone} / {tSessions.length} ({pct}%)</span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div className={`h-full rounded-full ${c.dot}`} style={{ width: `${pct}%` }} /></div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      };
+
+      const renderResources = () => (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-bold text-white">Resources</h1>
+              <p className="text-sm text-slate-400">Save helpful links, courses, videos, and notes.</p>
+            </div>
+            <button onClick={() => setShowAddResourceModal(true)} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-medium text-white flex items-center gap-2 self-start">
+              <Icon name="Plus" className="w-4 h-4" /> Add Resource
+            </button>
+          </div>
+          {resources.length === 0 ? (
+            <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center text-slate-400 text-sm">No resources saved yet.</div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {resources.map((res) => {
+                const c = getSubjectColor(res.subject);
+                return (
+                  <div key={res.id} className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col justify-between gap-3">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-white">{res.title}</h3>
+                        <button onClick={() => handleDeleteResource(res.id)} className="text-slate-500 hover:text-rose-400"><Icon name="Trash2" className="w-4 h-4" /></button>
+                      </div>
+                      <span className={`inline-block text-[10px] px-2 py-0.5 rounded-full border ${c.badge}`}>{res.subject}</span>
+                    </div>
+                    {res.url && <a href={res.url} target="_blank" rel="noreferrer" className="text-xs text-emerald-400 hover:underline flex items-center gap-1">Open Link <Icon name="ExternalLink" className="w-3 h-3" /></a>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+
+      return (
+        <div className="min-h-screen bg-slate-950 text-slate-100 flex">
+          <div className="lg:hidden fixed top-0 left-0 right-0 h-14 bg-slate-900/95 backdrop-blur border-b border-slate-800 flex items-center justify-between px-4 z-40">
+            <span className="font-bold text-white">Daily Tracker</span>
+            <button onClick={() => setMobileMenuOpen((v) => !v)} className="p-2 text-slate-300"><Icon name="Menu" className="w-5 h-5" /></button>
+          </div>
+
+          <aside className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-slate-900 border-r border-slate-800 p-4 flex flex-col justify-between transition-transform ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
+            <div className="space-y-6">
+              <div className="flex items-center justify-between px-2 pt-1">
+                <div>
+                  <h2 className="text-lg font-bold text-white tracking-tight">Daily Tracker</h2>
+                  <p className="text-[11px] text-slate-400">Personal Task & Schedule</p>
+                </div>
+                <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400"><Icon name="X" className="w-5 h-5" /></button>
+              </div>
+              <nav className="space-y-1">
+                {navItems.map((item) => (
+                  <button key={item.id} onClick={() => { setActiveTab(item.id); setMobileMenuOpen(false); }} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === item.id ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30' : 'text-slate-400 hover:bg-slate-800 hover:text-white border border-transparent'}`}>
+                    <Icon name={item.icon} className="w-4 h-4" /> {item.label}
+                  </button>
+                ))}
+              </nav>
+              <button onClick={() => setShowManageTopicsModal(true)} className="w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 text-xs text-slate-300">
+                <Icon name="FolderPlus" className="w-4 h-4 text-emerald-400" /> Manage Topics ({subjects.length})
+              </button>
+            </div>
+            <button onClick={() => setShowAccountModal(true)} className="mt-4 px-3 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-xs text-slate-300 border border-slate-700/70 flex items-center gap-2.5 w-full">
+              <div className="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center text-xs font-bold uppercase shrink-0">{currentEmail[0]}</div>
+              <div className="text-left min-w-0 flex-1">
+                <p className="text-xs font-medium text-white truncate">{currentEmail}</p>
+                <p className="text-[10px] text-emerald-400">{syncStatus}</p>
+              </div>
+            </button>
+          </aside>
+
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 pt-20 lg:pt-8 overflow-y-auto max-w-7xl mx-auto w-full">
+            {activeTab === 'dashboard' && renderDashboard()}
+            {activeTab === 'schedule' && renderSchedule()}
+            {activeTab === 'tasks' && renderTasks()}
+            {activeTab === 'progress' && renderProgress()}
+            {activeTab === 'resources' && renderResources()}
+          </main>
+
+          {showAddSessionModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <form onSubmit={handleAddSession} className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+                <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-white">Add Session</h3><button type="button" onClick={() => setShowAddSessionModal(false)} className="text-slate-400"><Icon name="X" className="w-5 h-5" /></button></div>
+                <div className="space-y-3">
+                  <input type="text" required placeholder="Session title" value={newSession.title} onChange={(e) => setNewSession({ ...newSession, title: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <select value={newSession.subject} onChange={(e) => setNewSession({ ...newSession, subject: e.target.value })} className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white">
+                      {subjects.length === 0 ? <option value="General">General</option> : subjects.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+                    </select>
+                    <input type="date" value={newSession.date} onChange={(e) => setNewSession({ ...newSession, date: e.target.value })} className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                  </div>
+                  <select value={newSession.taskId} onChange={(e) => setNewSession({ ...newSession, taskId: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white">
+                    <option value="">No linked goal (optional)</option>
+                    {tasks.map((t) => <option key={t.id} value={t.id}>{t.title} ({t.subject})</option>)}
+                  </select>
+                  <textarea placeholder="Notes (optional)" rows={3} value={newSession.notes} onChange={(e) => setNewSession({ ...newSession, notes: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowAddSessionModal(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm text-slate-300">Cancel</button>
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 text-sm font-medium text-white">Save</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {showManageTopicsModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+                <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-white">Manage Topics</h3><button onClick={() => setShowManageTopicsModal(false)} className="text-slate-400"><Icon name="X" className="w-5 h-5" /></button></div>
+                <form onSubmit={handleAddTopic} className="flex gap-2">
+                  <input type="text" placeholder="New topic..." value={newTopic.name} onChange={(e) => setNewTopic({ ...newTopic, name: e.target.value })} className="flex-1 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                  <select value={newTopic.color} onChange={(e) => setNewTopic({ ...newTopic, color: e.target.value })} className="px-2 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white capitalize">
+                    {COLOR_KEYS.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <button type="submit" className="px-3 py-2 rounded-xl bg-emerald-600 text-sm font-medium text-white">Add</button>
+                </form>
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {subjects.length === 0 ? <p className="text-xs text-slate-400 text-center py-4">No topics yet.</p> : subjects.map((s) => {
+                    const c = COLOR_MAP[s.color] || COLOR_MAP.emerald;
+                    return (
+                      <div key={s.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-800/70 border border-slate-700/70">
+                        <span className="flex items-center gap-2 text-sm text-white"><span className={`w-2.5 h-2.5 rounded-full ${c.dot}`} />{s.name}</span>
+                        <button onClick={() => handleDeleteTopic(s.id)} className="text-slate-500 hover:text-rose-400"><Icon name="Trash2" className="w-4 h-4" /></button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showAddTaskModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <form onSubmit={handleAddTask} className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+                <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-white">Add Goal</h3><button type="button" onClick={() => setShowAddTaskModal(false)} className="text-slate-400"><Icon name="X" className="w-5 h-5" /></button></div>
+                <div className="space-y-3">
+                  <input type="text" required placeholder="Goal title" value={newTask.title} onChange={(e) => setNewTask({ ...newTask, title: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                  <select value={newTask.subject} onChange={(e) => setNewTask({ ...newTask, subject: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white">
+                    {subjects.length === 0 ? <option value="General">General</option> : subjects.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+                  </select>
+                  <input type="date" value={newTask.dueDate} onChange={(e) => setNewTask({ ...newTask, dueDate: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowAddTaskModal(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm text-slate-300">Cancel</button>
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 text-sm font-medium text-white">Save</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {showAddResourceModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <form onSubmit={handleAddResource} className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+                <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-white">Add Resource</h3><button type="button" onClick={() => setShowAddResourceModal(false)} className="text-slate-400"><Icon name="X" className="w-5 h-5" /></button></div>
+                <div className="space-y-3">
+                  <input type="text" required placeholder="Resource title" value={newResource.title} onChange={(e) => setNewResource({ ...newResource, title: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                  <select value={newResource.subject} onChange={(e) => setNewResource({ ...newResource, subject: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white">
+                    {subjects.length === 0 ? <option value="General">General</option> : subjects.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+                  </select>
+                  <input type="url" placeholder="https://..." value={newResource.url} onChange={(e) => setNewResource({ ...newResource, url: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowAddResourceModal(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm text-slate-300">Cancel</button>
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 text-sm font-medium text-white">Save</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {showAccountModal && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+                <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-white">Accounts</h3><button onClick={() => setShowAccountModal(false)} className="text-slate-400"><Icon name="X" className="w-5 h-5" /></button></div>
+                <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 space-y-1">
+                  <p className="text-xs text-slate-400">Active Account</p>
+                  <p className="text-sm font-medium text-white break-all">{currentEmail}</p>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2">
+                  <button onClick={handleSignOut} className="px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs font-medium text-rose-300 flex items-center gap-1.5">
+                    <Icon name="LogOut" className="w-3.5 h-3.5" /> Sign Out / Switch
+                  </button>
+                  <button onClick={() => setShowAccountModal(false)} className="px-4 py-2 rounded-xl bg-emerald-600 text-xs text-white font-medium">Done</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {toast && <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-800 border border-emerald-500/40 text-sm text-white shadow-lg">{toast}</div>}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
